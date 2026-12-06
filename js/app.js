@@ -168,6 +168,8 @@
     const t = new Date();
     const out = [];
     const next = S.addMonths(t.getFullYear(), t.getMonth() + 1, 1);
+    // 今月の予定表が無ければ最優先で知らせる（起動時の鮮度チェック）
+    if (!S.scheduleFor(manifest, t.getFullYear(), t.getMonth() + 1)) out.push(t.getFullYear() + '年' + (t.getMonth() + 1) + '月（今月）の予定表がまだアップロードされていません');
     // 今日から見た次月の予定表が未提出なら表示
     if (!S.scheduleFor(manifest, next.y, next.m)) out.push(next.y + '年' + next.m + '月の予定表がまだアップロードされていません');
     const fy = S.fiscalYear(t);
@@ -177,6 +179,45 @@
     }
     $('alerts').innerHTML = out.map((m) => '<button class="alert" data-open-settings>⚠ ' + esc(m) + '<small>タップしてアップロード</small></button>').join('');
     $('alerts').querySelectorAll('[data-open-settings]').forEach((b) => (b.onclick = openSettings));
+  }
+
+  // ---------------- 起動時の鮮度チェック ----------------
+  // 毎朝メールで通知する代わりに、アプリを開いた時点で「データが最新か」を確認して
+  // 画面一番下（footer）に表示する。今月の予定表の登録日時まで出すので、
+  // 古いデータを見ていないか一目で分かる。
+  function fmtDateTime(iso) {
+    const d = new Date(iso);
+    if (isNaN(d)) return '';
+    return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+  function renderFreshness() {
+    const el = $('source');
+    if (!el) return;
+    const now = new Date();
+    const checked = fmtDateTime(now.toISOString());
+    const sch = S.scheduleFor(manifest, now.getFullYear(), now.getMonth() + 1);
+    if (!manifest.schedules.length) {
+      el.textContent = '⚠ データを確認できませんでした（' + checked + ' 時点）。通信を確認して「更新」を押してください';
+      return;
+    }
+    if (!sch) {
+      el.textContent = '⚠ ' + checked + ' に確認：今月（' + (now.getMonth() + 1) + '月）の予定表が未登録です';
+      return;
+    }
+    const up = sch.entry.uploadedAt ? '（登録 ' + fmtDateTime(sch.entry.uploadedAt) + '）' : '';
+    el.textContent = '✓ 最新データを確認しました（' + checked + '）今月（' + (now.getMonth() + 1) + '月）の予定表：登録済み' + up;
+  }
+  // アプリ本体が新しくなっていたら、起動時に1回だけ自動で読み込み直す（ループ防止付き）
+  async function reloadIfAppUpdated() {
+    try {
+      if (!(await newerAppVersion())) return false;
+      if (sessionStorage.getItem('ss-app-reloaded')) return false;
+      sessionStorage.setItem('ss-app-reloaded', '1');
+      location.reload();
+      return true;
+    } catch (e) {
+      return false;
+    }
   }
 
   // ---------------- 設定 ----------------
@@ -815,6 +856,7 @@
       }
       Object.keys(jsonCache).forEach((k) => delete jsonCache[k]);
       await loadManifest();
+      renderFreshness();
       renderAlerts();
       await render();
       if (!$('calendar').hidden) await renderCalendar();
@@ -829,8 +871,12 @@
   };
 
   window.__appStarted = true;
-  loadManifest().then(() => {
+  (async () => {
+    await loadManifest();
+    if (await reloadIfAppUpdated()) return; // 新しいアプリに切り替え中
+    try { sessionStorage.removeItem('ss-app-reloaded'); } catch (e) {}
+    renderFreshness();
     renderAlerts();
     render();
-  });
+  })();
 })();
